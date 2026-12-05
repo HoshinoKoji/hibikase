@@ -6,19 +6,23 @@ const METRIC_META = {
   deltaF: {
     label: "ΔF (Hz)",
     color: "#38bdf8",
-    extract: (e) => e.summary?.deltaFMedianHz ?? null,
+    extract: (e) => e.summary?.deltaFCenterHz ?? e.summary?.deltaFMedianHz ?? null,
     fmt: (v) => `${Math.round(v)}`,
   },
   f0: {
-    label: "f0 (Hz)",
+    label: "f0 中轴 (Hz)",
     color: "#a78bfa",
-    extract: (e) => e.summary?.f0MedianHz ?? null,
+    extract: (e) => e.summary?.f0CenterHz ?? e.summary?.f0MedianHz ?? null,
     fmt: (v) => `${Math.round(v)}`,
   },
   weight: {
     label: "H1*-H2* (dB)",
     color: "#f472b6",
-    extract: (e) => e.summary?.h1H2CorrectedMedianDb ?? e.summary?.h1H2MedianDb ?? null,
+    extract: (e) =>
+      e.summary?.weightCenterDb ??
+      e.summary?.h1H2CorrectedMedianDb ??
+      e.summary?.h1H2MedianDb ??
+      null,
     fmt: (v) => `${v.toFixed(1)}`,
   },
   hnr: {

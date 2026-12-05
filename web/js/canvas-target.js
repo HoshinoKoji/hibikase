@@ -484,22 +484,27 @@ export class TargetCanvasRenderer {
     if (summary.guardrail === "insufficient_voicing") return;
 
     ctx.save();
-    // Utterance frame scatter
+    // Utterance frame scatter (energy-weighted opacity: vowel nuclei pop, weak tails fade)
     for (const pt of points || []) {
       const xy = this._pointXY(pt, b);
       if (!xy) continue;
       const enc = encodeVocalWeight(pt.w);
+      const energyAlpha = pt.e !== undefined ? 0.14 + 0.42 * pt.e : 0.3;
       ctx.fillStyle = enc.color;
-      ctx.globalAlpha = 0.25;
+      ctx.globalAlpha = energyAlpha;
       ctx.beginPath();
-      ctx.arc(xy.x, xy.y, 2.8, 0, Math.PI * 2);
+      ctx.arc(xy.x, xy.y, pt.e !== undefined ? 2.2 + 1.4 * pt.e : 2.8, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Median star
+    const centerDf = summary.deltaFCenterHz ?? summary.deltaFMedianHz;
+    const centerF0 = summary.f0CenterHz ?? summary.f0MedianHz;
+    const centerW =
+      summary.weightCenterDb ?? summary.h1H2CorrectedMedianDb ?? summary.h1H2MedianDb;
+
     const med = {
-      df: summary.deltaFMedianHz,
-      f0: summary.f0MedianHz,
+      df: centerDf,
+      f0: centerF0,
       f1: summary.f1MedianHz,
       f2: summary.f2MedianHz,
     };
@@ -510,17 +515,17 @@ export class TargetCanvasRenderer {
       if (target) {
         const txy = this._pointXY(
           {
-            df: target.summary?.deltaFMedianHz ?? null,
-            f0: target.summary?.f0MedianHz ?? null,
+            df: target.summary?.deltaFCenterHz ?? target.summary?.deltaFMedianHz ?? null,
+            f0: target.summary?.f0CenterHz ?? target.summary?.f0MedianHz ?? null,
             f1: target.summary?.f1MedianHz ?? null,
             f2: target.summary?.f2MedianHz ?? null,
           },
           b
         );
         if (txy) {
-          ctx.globalAlpha = 0.55;
+          ctx.globalAlpha = 0.45;
           ctx.strokeStyle = "#e2e8f0";
-          ctx.lineWidth = 1.25;
+          ctx.lineWidth = 1.2;
           ctx.setLineDash([3, 4]);
           ctx.beginPath();
           ctx.moveTo(mxy.x, mxy.y);
@@ -530,13 +535,62 @@ export class TargetCanvasRenderer {
         }
       }
 
-      const enc = encodeVocalWeight(summary.h1H2CorrectedMedianDb ?? summary.h1H2MedianDb);
+      // Draw prosodic 1 -> center -> 5 axis in ΔF × f0 view when pitch spans >= 1.8 semitones
+      const f0Low = summary.f0LowHz ?? summary.f0P10Hz;
+      const f0High = summary.f0HighHz ?? summary.f0P90Hz;
+      const spanSt =
+        f0Low && f0High && f0Low > 0 ? 12 * Math.log2(f0High / f0Low) : 0;
+      const showAxis =
+        this.viewMode === "deltaf" &&
+        spanSt >= 1.8 &&
+        summary.deltaFLowHz !== null &&
+        summary.deltaFHighHz !== null;
+
+      if (showAxis) {
+        const lowXY = this._pointXY({ df: summary.deltaFLowHz, f0: f0Low }, b);
+        const highXY = this._pointXY({ df: summary.deltaFHighHz, f0: f0High }, b);
+        if (lowXY && highXY) {
+          // Luminous connecting axis (1 -> center -> 5)
+          ctx.globalAlpha = 0.85;
+          ctx.strokeStyle = "rgba(226, 232, 240, 0.78)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(lowXY.x, lowXY.y);
+          ctx.lineTo(mxy.x, mxy.y);
+          ctx.lineTo(highXY.x, highXY.y);
+          ctx.stroke();
+
+          // Draw `1` (low) and `5` (high) tone endpoint badges
+          const drawBadge = (xy, label) => {
+            ctx.globalAlpha = 0.96;
+            ctx.fillStyle = "#171e32";
+            ctx.strokeStyle = "#cbd5e1";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(xy.x, xy.y, 9, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = "#f8fafc";
+            ctx.font = "700 10.5px ui-monospace, SFMono-Regular, monospace";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(label, xy.x, xy.y + 0.5);
+          };
+
+          drawBadge(lowXY, "1");
+          drawBadge(highXY, "5");
+        }
+      }
+
+      // Weighted prosodic center marker
+      const enc = encodeVocalWeight(centerW);
       ctx.globalAlpha = 1;
       ctx.shadowColor = enc.color;
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = 14;
       ctx.fillStyle = enc.color;
       ctx.beginPath();
-      ctx.arc(mxy.x, mxy.y, enc.radius + 1.5, 0, Math.PI * 2);
+      ctx.arc(mxy.x, mxy.y, Math.max(6.5, enc.radius), 0, Math.PI * 2);
       ctx.fill();
 
       ctx.shadowBlur = 0;
@@ -548,7 +602,7 @@ export class TargetCanvasRenderer {
       ctx.font = "600 11.5px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText("本句中位数", mxy.x + enc.radius + 7, mxy.y);
+      ctx.fillText(showAxis ? "语流中轴" : "本句中心", mxy.x + Math.max(6.5, enc.radius) + 7, mxy.y);
     }
     ctx.restore();
   }

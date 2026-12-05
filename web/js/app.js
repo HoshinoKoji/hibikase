@@ -66,7 +66,9 @@ const els = {
   targetCanvas: document.getElementById("target-canvas"),
   trendCanvas: document.getElementById("trend-canvas"),
   metricF0: document.getElementById("m-f0"),
+  metricF0Sub: document.getElementById("m-f0-sub"),
   metricDf: document.getElementById("m-df"),
+  metricDfSub: document.getElementById("m-df-sub"),
   metricWeight: document.getElementById("m-weight"),
   metricWeightSub: document.getElementById("m-weight-sub"),
   metricHnr: document.getElementById("m-hnr"),
@@ -178,7 +180,9 @@ function fmtDb(v) {
 function updateTelemetryFromFrame(fr) {
   if (!fr || fr.f0Hz === null) return;
   els.metricF0.textContent = fmtHz(fr.f0Hz);
+  els.metricF0Sub.textContent = "实时基频";
   els.metricDf.textContent = fmtHz(fr.deltaFHz);
+  els.metricDfSub.textContent = "实时共鸣";
   const wVal = fr.h1H2CorrectedDb ?? fr.h1H2Db;
   const enc = encodeVocalWeight(wVal);
   els.metricWeight.textContent = fmtDb(wVal);
@@ -202,14 +206,31 @@ function updateTelemetryFromFrame(fr) {
 }
 
 function updateTelemetryFromSummary(summary) {
-  els.metricF0.textContent =
-    summary.f0MedianHz !== null
-      ? summary.intonationSpanSt !== null
-        ? `${Math.round(summary.f0MedianHz)} Hz · ${summary.intonationSpanSt.toFixed(1)} st`
-        : `${Math.round(summary.f0MedianHz)} Hz`
-      : "—";
-  els.metricDf.textContent = fmtHz(summary.deltaFMedianHz);
-  const wVal = summary.h1H2CorrectedMedianDb ?? summary.h1H2MedianDb;
+  const f0Center = summary.f0CenterHz ?? summary.f0MedianHz;
+  const f0Low = summary.f0LowHz ?? summary.f0P10Hz;
+  const f0High = summary.f0HighHz ?? summary.f0P90Hz;
+  const spanSt =
+    f0Low && f0High && f0Low > 0 ? 12 * Math.log2(f0High / f0Low) : summary.intonationSpanSt;
+
+  els.metricF0.textContent = fmtHz(f0Center);
+  els.metricF0Sub.textContent =
+    f0Low && f0High && spanSt !== null && spanSt >= 1.5
+      ? `1: ${Math.round(f0Low)} · 5: ${Math.round(f0High)} Hz (${spanSt.toFixed(1)} st)`
+      : spanSt !== null
+        ? `起伏 ${spanSt.toFixed(1)} st`
+        : "语流中轴";
+
+  const dfCenter = summary.deltaFCenterHz ?? summary.deltaFMedianHz;
+  els.metricDf.textContent = fmtHz(dfCenter);
+  els.metricDfSub.textContent =
+    summary.deltaFLowHz !== null &&
+    summary.deltaFHighHz !== null &&
+    Math.abs(summary.deltaFHighHz - summary.deltaFLowHz) >= 35
+      ? `低音 ${Math.round(summary.deltaFLowHz)} → 高音 ${Math.round(summary.deltaFHighHz)}`
+      : "元音核加权";
+
+  const wVal =
+    summary.weightCenterDb ?? summary.h1H2CorrectedMedianDb ?? summary.h1H2MedianDb;
   const enc = encodeVocalWeight(wVal);
   els.metricWeight.textContent = fmtDb(wVal);
   els.metricWeightSub.textContent =
@@ -565,16 +586,17 @@ function finishPhraseCapture(cancelled = false) {
   });
   merged.fill(0); // Immediately wipe ephemeral PCM from JS heap
 
+  const validRaw = analysis.voicedFrames.filter((fr) => fr.f0Hz !== null && fr.deltaFHz !== null);
+  const maxRms = Math.max(1e-5, ...validRaw.map((fr) => fr.rms || 0));
   const validPoints = subsample(
-    analysis.voicedFrames
-      .filter((fr) => fr.f0Hz !== null && fr.deltaFHz !== null)
-      .map((fr) => ({
-        df: fr.deltaFHz,
-        f0: fr.f0Hz,
-        f1: fr.f1Hz,
-        f2: fr.f2Hz,
-        w: fr.h1H2CorrectedDb ?? fr.h1H2Db,
-      })),
+    validRaw.map((fr) => ({
+      df: fr.deltaFHz,
+      f0: fr.f0Hz,
+      f1: fr.f1Hz,
+      f2: fr.f2Hz,
+      w: fr.h1H2CorrectedDb ?? fr.h1H2Db,
+      e: Math.max(0.05, Math.min(1, ((fr.rms || 0) / maxRms) * Math.max(0.3, fr.voicingStrength || 0.7))),
+    })),
     180
   );
 

@@ -158,19 +158,24 @@ export function buildPhraseFeedback(summary, targetAnchor = null) {
   }
 
   const hints = [];
-  const refDf = targetAnchor?.summary?.deltaFMedianHz ?? 1140;
-  const refF0 = targetAnchor?.summary?.f0MedianHz ?? 178;
+  const refDf = targetAnchor?.summary?.deltaFCenterHz ?? targetAnchor?.summary?.deltaFMedianHz ?? 1140;
+  const refF0 = targetAnchor?.summary?.f0CenterHz ?? targetAnchor?.summary?.f0MedianHz ?? 178;
   const refWeight =
+    targetAnchor?.summary?.weightCenterDb ??
     targetAnchor?.summary?.h1H2CorrectedMedianDb ??
     targetAnchor?.summary?.h1H2MedianDb ??
     4.5;
   const refLabel = targetAnchor ? `「${targetAnchor.name}」` : "柔和女中音参考区";
 
-  // 1. Vocal Size (ΔF)
-  if (summary.deltaFMedianHz !== null) {
-    const diffDf = summary.deltaFMedianHz - refDf;
+  const curDf = summary.deltaFCenterHz ?? summary.deltaFMedianHz;
+  const curF0 = summary.f0CenterHz ?? summary.f0MedianHz;
+  const curW = summary.weightCenterDb ?? summary.h1H2CorrectedMedianDb ?? summary.h1H2MedianDb;
+
+  // 1. Vocal Size (ΔF) + pitch-resonance coupling check
+  if (curDf !== null) {
+    const diffDf = curDf - refDf;
     if (Math.abs(diffDf) <= 55) {
-      hints.push(`共鸣腔落位很稳，已贴近${refLabel}（ΔF ${Math.round(summary.deltaFMedianHz)} Hz）。`);
+      hints.push(`共鸣腔中心很稳，已贴近${refLabel}（加权 ΔF ${Math.round(curDf)} Hz）。`);
     } else if (diffDf < -55) {
       hints.push(
         `共鸣腔略偏大（ΔF 低 ${Math.round(-diffDf)} Hz），可试着微笑提一点口腔明亮度，让声音更靠前。`
@@ -180,44 +185,58 @@ export function buildPhraseFeedback(summary, targetAnchor = null) {
         `共鸣腔很明亮（ΔF 高 ${Math.round(diffDf)} Hz），注意保留纵向口腔空间，避免过紧发尖。`
       );
     }
+
+    if (
+      summary.deltaFHighHz !== null &&
+      summary.deltaFLowHz !== null &&
+      summary.deltaFHighHz - summary.deltaFLowHz >= 85
+    ) {
+      hints.push(
+        `高音 5 共鸣很亮（${Math.round(summary.deltaFHighHz)} Hz），落到低音 1 时往左回落了约 ${Math.round(
+          summary.deltaFHighHz - summary.deltaFLowHz
+        )} Hz，降调时试着继续托住口腔靠前感。`
+      );
+    }
   }
 
   // 2. Vocal Weight (H1* - H2*)
-  const wVal = summary.h1H2CorrectedMedianDb ?? summary.h1H2MedianDb;
-  if (wVal !== null) {
-    const diffW = wVal - refWeight;
+  if (curW !== null) {
+    const diffW = curW - refWeight;
     if (diffW < -2.5) {
       hints.push(
-        `声重略偏厚（H1*-H2* ${wVal.toFixed(1)} dB），可放轻音量、让声带边缘更轻薄地振动。`
+        `声重略偏厚（H1*-H2* ${curW.toFixed(1)} dB），可放轻音量、让声带边缘更轻薄地振动。`
       );
     } else if (diffW > 4.5 && summary.guardrail === "breathy_low_hnr") {
       hints.push("声重很轻，同时配合清晰声带轻闭合把气流稳住。");
     } else {
-      hints.push(`声重轻盈自然（H1*-H2* ${wVal.toFixed(1)} dB），听感柔和顺滑。`);
+      hints.push(`声重轻盈自然（H1*-H2* ${curW.toFixed(1)} dB），听感柔和顺滑。`);
     }
   }
 
-  // 3. Pitch & Intonation
-  if (summary.f0MedianHz !== null) {
-    const diffF0 = summary.f0MedianHz - refF0;
-    const span = summary.intonationSpanSt;
-    const spanText =
-      span !== null
-        ? span >= 3.0
-          ? `语调起伏自然（${span.toFixed(1)} 半音）`
-          : `语调略平（${span.toFixed(1)} 半音），可多用音高轻扬来标注重音`
-        : "";
+  // 3. Pitch & Five-Level Tone Range (1 -> center -> 5)
+  if (curF0 !== null) {
+    const diffF0 = curF0 - refF0;
+    const f0Low = summary.f0LowHz ?? summary.f0P10Hz;
+    const f0High = summary.f0HighHz ?? summary.f0P90Hz;
+    const span =
+      f0Low && f0High && f0Low > 0 ? 12 * Math.log2(f0High / f0Low) : summary.intonationSpanSt;
+    const rangeText =
+      f0Low && f0High && span !== null && span >= 1.8
+        ? `五度 1→5 约 ${Math.round(f0Low)}–${Math.round(f0High)} Hz（${span.toFixed(1)} 半音）`
+        : span !== null
+          ? `起伏约 ${span.toFixed(1)} 半音`
+          : "";
     if (Math.abs(diffF0) <= 18) {
       hints.push(
-        `基频落在舒适区（${Math.round(summary.f0MedianHz)} Hz）${spanText ? "，" + spanText : ""}。`
+        `语流中轴落在舒适区（${Math.round(curF0)} Hz）${rangeText ? "，" + rangeText : ""}。`
       );
     } else if (diffF0 < -18) {
       hints.push(
-        `基频较${refLabel}偏低约 ${Math.round(-diffF0)} Hz（当前 ${Math.round(summary.f0MedianHz)} Hz），可先稳住共鸣再轻轻托起音高${spanText ? "；" + spanText : ""}。`
+        `语流中轴较${refLabel}偏低约 ${Math.round(-diffF0)} Hz（当前 ${Math.round(curF0)} Hz），可先稳住共鸣再轻轻托起音高${rangeText ? "；" + rangeText : ""}。`
       );
     } else {
       hints.push(
-        `基频偏高（${Math.round(summary.f0MedianHz)} Hz），如果喉部发紧可以放心降回 165–190 Hz，靠共鸣与轻声重同样很柔和。`
+        `语流中轴偏高（${Math.round(curF0)} Hz），如果喉部发紧可以放心降回 165–190 Hz，靠共鸣与轻声重同样很柔和${rangeText ? "；" + rangeText : ""}。`
       );
     }
   }
@@ -233,9 +252,9 @@ export function buildPhraseFeedback(summary, targetAnchor = null) {
   const headline =
     guardrailLevel === "warn"
       ? "声线偏轻但气声略多，收一点闭合更稳"
-      : summary.deltaFMedianHz !== null && Math.abs(summary.deltaFMedianHz - refDf) <= 65
-        ? "落点很贴近目标，继续保持松弛感"
-        : "已记录本句落点，可按方向微调";
+      : curDf !== null && Math.abs(curDf - refDf) <= 65
+        ? "语流中心很贴近目标，继续保持松弛感"
+        : "已记录本句语流轴线，可按方向微调";
 
   return {
     headline,

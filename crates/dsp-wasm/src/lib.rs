@@ -45,8 +45,8 @@ use hibikase_dsp_core::{
     AnalysisConfig, FrameFeatures, GuardrailStatus, StreamingAnalyzer, analyze_utterance,
 };
 
-pub const FRAME_STRIDE: usize = 12;
-pub const SUMMARY_LEN: usize = 19;
+pub const FRAME_STRIDE: usize = 13;
+pub const SUMMARY_LEN: usize = 26;
 
 #[inline]
 fn opt_f64(v: Option<f64>) -> f64 {
@@ -66,6 +66,7 @@ fn push_frame_packed(dst: &mut Vec<f64>, fr: &FrameFeatures) {
     dst.push(opt_f64(fr.h1_h2_db));
     dst.push(opt_f64(fr.h1_h2_corrected_db));
     dst.push(opt_f64(fr.h1_a3_db));
+    dst.push(fr.rms);
 }
 
 fn build_config(
@@ -281,6 +282,13 @@ pub extern "C" fn batch_analyze_f32(
         opt_f64(s.h1_a3_median_db),
         opt_f64(s.h1_a3_corrected_median_db),
         guardrail_code,
+        opt_f64(s.f0_center_hz),
+        opt_f64(s.f0_low_hz),
+        opt_f64(s.f0_high_hz),
+        opt_f64(s.delta_f_center_hz),
+        opt_f64(s.delta_f_low_hz),
+        opt_f64(s.delta_f_high_hz),
+        opt_f64(s.weight_center_db),
     ];
 
     let mut voiced_frames = Vec::with_capacity(s.voiced_frame_count * FRAME_STRIDE);

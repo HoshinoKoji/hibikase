@@ -393,6 +393,58 @@ fn formant_slot_assignment_prevents_upward_delta_f_explosion() {
     assert!(df_b > 1020.0 && df_b < 1140.0, "expected unbiased ΔF ~1083 Hz, got {df_b:.1}");
 }
 
+#[test]
+fn bimodal_prosody_uses_weighted_geometric_center_and_register_anchors() {
+    use hibikase_dsp_core::FrameFeatures;
+
+    // Simulate a Mandarin phrase with 55% low tone `1` (145 Hz, ΔF 1050) + 45% high tone `5`
+    // (220 Hz, ΔF 1240), plus quiet trailing tail frames at 125 Hz that must not hijack stats.
+    let mut frames = Vec::new();
+    let make_frame = |t: f64, f0: f64, df: f64, rms: f64, strength: f64| FrameFeatures {
+        time_s: t,
+        f0_hz: Some(f0),
+        hnr_db: Some(18.0),
+        voicing_strength: strength,
+        rms,
+        formants: [None; 4],
+        raw_poles: Vec::new(),
+        delta_f_hz: Some(df),
+        h1_h2_db: Some(6.0),
+        h1_h2_corrected_db: Some(7.0),
+        h1_a3_db: Some(24.0),
+        h1_a3_corrected_db: Some(24.0),
+    };
+
+    for i in 0..22 {
+        frames.push(make_frame(i as f64 * 0.01, 145.0, 1050.0, 0.12, 0.90));
+    }
+    for i in 22..40 {
+        frames.push(make_frame(i as f64 * 0.01, 220.0, 1240.0, 0.12, 0.92));
+    }
+    // 10 quiet trailing tail frames that would skew an unweighted median further down
+    for i in 40..50 {
+        frames.push(make_frame(i as f64 * 0.01, 125.0, 960.0, 0.018, 0.55));
+    }
+
+    let summary = summarize_frames(&frames, &AnalysisConfig::default());
+
+    // Raw unweighted median snaps down into the low cluster (~145 Hz)
+    assert!(summary.f0_median_hz.unwrap() < 150.0);
+
+    // Weighted log-f0 geometric center sits stably in the middle (~172-182 Hz)
+    let center = summary.f0_center_hz.unwrap();
+    assert!(
+        center > 168.0 && center < 186.0,
+        "expected bimodal weighted center near ~176 Hz, got {center:.1}"
+    );
+    // Weighted low/high anchors cleanly locate `1` (~145 Hz) and `5` (~220 Hz)
+    assert!((summary.f0_low_hz.unwrap() - 145.0).abs() < 8.0);
+    assert!((summary.f0_high_hz.unwrap() - 220.0).abs() < 8.0);
+    // Register ΔF anchors faithfully capture pitch-resonance coupling
+    assert!((summary.delta_f_low_hz.unwrap() - 1050.0).abs() < 20.0);
+    assert!((summary.delta_f_high_hz.unwrap() - 1240.0).abs() < 20.0);
+}
+
 // ---------------------------------------------------------------------------
 // Full Praat Oracle regression suite
 // ---------------------------------------------------------------------------

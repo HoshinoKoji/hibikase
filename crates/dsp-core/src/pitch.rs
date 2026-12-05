@@ -56,6 +56,7 @@ pub struct PitchCandidate {
 pub struct PitchFrameCandidates {
     pub time_s: f64,
     pub local_peak: f64,
+    pub rms: f64,
     pub candidates: Vec<PitchCandidate>,
 }
 
@@ -65,6 +66,7 @@ pub struct PitchHnrFrame {
     pub f0_hz: Option<f64>,
     pub hnr_db: Option<f64>,
     pub voicing_strength: f64,
+    pub rms: f64,
 }
 
 /// Precomputed window and window-autocorrelation tables for Boersma (1993) analysis.
@@ -263,6 +265,7 @@ pub fn extract_frame_pitch_candidates(
         return PitchFrameCandidates {
             time_s,
             local_peak: 0.0,
+            rms: 0.0,
             candidates: vec![unvoiced_default(0.0)],
         };
     };
@@ -277,6 +280,7 @@ pub fn extract_frame_pitch_candidates(
         return PitchFrameCandidates {
             time_s,
             local_peak,
+            rms: center_rms,
             candidates,
         };
     }
@@ -288,6 +292,7 @@ pub fn extract_frame_pitch_candidates(
         return PitchFrameCandidates {
             time_s,
             local_peak,
+            rms: center_rms,
             candidates,
         };
     }
@@ -296,6 +301,7 @@ pub fn extract_frame_pitch_candidates(
         return PitchFrameCandidates {
             time_s,
             local_peak,
+            rms: center_rms,
             candidates,
         };
     };
@@ -337,6 +343,7 @@ pub fn extract_frame_pitch_candidates(
     PitchFrameCandidates {
         time_s,
         local_peak,
+        rms: center_rms,
         candidates,
     }
 }
@@ -506,6 +513,7 @@ pub fn analyze_pitch_hnr_batch(
             f0_hz,
             hnr_db,
             voicing_strength: cand.raw_r,
+            rms: frame_cands[t].rms,
         });
     }
     out
@@ -601,6 +609,7 @@ impl OnlinePitchTracker {
             f0_hz,
             hnr_db,
             voicing_strength: best_cand.raw_r,
+            rms: frame_cands.rms,
         }
     }
 }

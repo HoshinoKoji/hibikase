@@ -15,7 +15,7 @@ pub mod spectral;
 use formant::{
     FormantConfig, FormantPole, analyze_formant_frame_streaming, analyze_formants_batch,
 };
-use math::{median, percentile};
+use math::{median, percentile, weighted_geo_mean, weighted_mean, weighted_quantile};
 use pitch::{BoersmaTables, OnlinePitchTracker, PitchConfig, analyze_pitch_hnr_batch};
 use spectral::compute_spectral_weight;
 
@@ -53,6 +53,7 @@ pub struct FrameFeatures {
     pub f0_hz: Option<f64>,
     pub hnr_db: Option<f64>,
     pub voicing_strength: f64,
+    pub rms: f64,
     pub formants: [Option<FormantPole>; 4],
     pub raw_poles: Vec<FormantPole>,
     pub delta_f_hz: Option<f64>,
@@ -82,6 +83,20 @@ pub struct UtteranceSummary {
     pub h1_h2_corrected_median_db: Option<f64>,
     pub h1_a3_median_db: Option<f64>,
     pub h1_a3_corrected_median_db: Option<f64>,
+    /// Energy- and clarity-weighted log-f0 geometric mean (robust prosodic center for bimodal tones).
+    pub f0_center_hz: Option<f64>,
+    /// Weighted P10 pitch (Chao tone level `1` anchor).
+    pub f0_low_hz: Option<f64>,
+    /// Weighted P90 pitch (Chao tone level `5` anchor).
+    pub f0_high_hz: Option<f64>,
+    /// Vowel-nucleus weighted formant dispersion `ΔF`.
+    pub delta_f_center_hz: Option<f64>,
+    /// Weighted `ΔF` within the lower pitch register (frames <= weighted P35 f0).
+    pub delta_f_low_hz: Option<f64>,
+    /// Weighted `ΔF` within the upper pitch register (frames >= weighted P65 f0).
+    pub delta_f_high_hz: Option<f64>,
+    /// Vowel-nucleus weighted vocal weight (`H1* - H2*`, falling back to `H1 - H2`).
+    pub weight_center_db: Option<f64>,
     pub guardrail: GuardrailStatus,
 }
 
@@ -149,6 +164,7 @@ pub fn analyze_utterance_at_times(
             f0_hz: pf.f0_hz,
             hnr_db: pf.hnr_db,
             voicing_strength: pf.voicing_strength,
+            rms: pf.rms,
             formants: ff.formants,
             raw_poles: ff.raw_poles.clone(),
             delta_f_hz: ff.delta_f_hz,
@@ -183,6 +199,66 @@ pub fn summarize_frames(frames: &[FrameFeatures], cfg: &AnalysisConfig) -> Utter
 
     let f0_p10 = percentile(&f0s, 10.0);
     let f0_p90 = percentile(&f0s, 90.0);
+
+    // Vowel-nucleus weights: emphasize clear, energetic vowel cores over quiet trailing tails
+    let rms_vals: Vec<f64> = voiced.iter().map(|f| f.rms).filter(|&r| r > 0.0).collect();
+    let rms_ref = percentile(&rms_vals, 90.0).unwrap_or(1.0).max(1e-6);
+
+    let weighted_voiced: Vec<(&FrameFeatures, f64)> = voiced
+        .iter()
+        .map(|&fr| {
+            let e = (fr.rms / rms_ref).clamp(0.05, 1.5);
+            let v = fr.voicing_strength.clamp(0.25, 1.0);
+            let w = e.powf(1.5) * v * v;
+            (fr, w)
+        })
+        .collect();
+
+    let wf0: Vec<(f64, f64)> = weighted_voiced
+        .iter()
+        .filter_map(|&(fr, w)| fr.f0_hz.map(|f0| (f0, w)))
+        .collect();
+    let wdf: Vec<(f64, f64)> = weighted_voiced
+        .iter()
+        .filter_map(|&(fr, w)| fr.delta_f_hz.map(|df| (df, w)))
+        .collect();
+    let wweight: Vec<(f64, f64)> = weighted_voiced
+        .iter()
+        .filter_map(|&(fr, w)| fr.h1_h2_corrected_db.or(fr.h1_h2_db).map(|val| (val, w)))
+        .collect();
+
+    let f0_center_hz = weighted_geo_mean(&wf0).or_else(|| median(&f0s));
+    let f0_low_hz = weighted_quantile(&wf0, 0.10).or(f0_p10);
+    let f0_high_hz = weighted_quantile(&wf0, 0.90).or(f0_p90);
+    let delta_f_center_hz = weighted_mean(&wdf).or_else(|| median(&dfs));
+    let weight_center_db = weighted_mean(&wweight)
+        .or_else(|| median(&h1h2cs))
+        .or_else(|| median(&h1h2s));
+
+    // Pitch-register ΔF anchors (low register <= P35, high register >= P65) to reveal pitch-resonance coupling
+    let f0_p35 = weighted_quantile(&wf0, 0.35);
+    let f0_p65 = weighted_quantile(&wf0, 0.65);
+    let delta_f_low_hz = f0_p35.and_then(|cut| {
+        let low_pairs: Vec<(f64, f64)> = weighted_voiced
+            .iter()
+            .filter_map(|&(fr, w)| match (fr.f0_hz, fr.delta_f_hz) {
+                (Some(f0), Some(df)) if f0 <= cut => Some((df, w)),
+                _ => None,
+            })
+            .collect();
+        weighted_mean(&low_pairs)
+    }).or(delta_f_center_hz);
+    let delta_f_high_hz = f0_p65.and_then(|cut| {
+        let high_pairs: Vec<(f64, f64)> = weighted_voiced
+            .iter()
+            .filter_map(|&(fr, w)| match (fr.f0_hz, fr.delta_f_hz) {
+                (Some(f0), Some(df)) if f0 >= cut => Some((df, w)),
+                _ => None,
+            })
+            .collect();
+        weighted_mean(&high_pairs)
+    }).or(delta_f_center_hz);
+
     let intonation_span_st = match (f0_p10, f0_p90) {
         (Some(p10), Some(p90)) if p10 > 0.0 && f0s.len() >= 3 => Some(12.0 * (p90 / p10).log2()),
         _ => None,
@@ -222,6 +298,13 @@ pub fn summarize_frames(frames: &[FrameFeatures], cfg: &AnalysisConfig) -> Utter
         h1_h2_corrected_median_db: median(&h1h2cs),
         h1_a3_median_db: median(&h1a3s),
         h1_a3_corrected_median_db: median(&h1a3cs),
+        f0_center_hz,
+        f0_low_hz,
+        f0_high_hz,
+        delta_f_center_hz,
+        delta_f_low_hz,
+        delta_f_high_hz,
+        weight_center_db,
         guardrail,
     }
 }
@@ -349,6 +432,7 @@ impl StreamingAnalyzer {
             f0_hz: pf.f0_hz,
             hnr_db: pf.hnr_db,
             voicing_strength: pf.voicing_strength,
+            rms: pf.rms,
             formants: ff.formants,
             raw_poles: ff.raw_poles,
             delta_f_hz: ff.delta_f_hz,

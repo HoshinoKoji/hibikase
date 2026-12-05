@@ -5,7 +5,7 @@
  * Never copies microphone samples to `outputs` (outputs remain untouched zeros).
  */
 
-const FRAME_STRIDE = 12;
+const FRAME_STRIDE = 13;
 
 class HibikaseProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -174,6 +174,7 @@ class HibikaseProcessor extends AudioWorkletProcessor {
           h1H2Db: numOrNull(flat[last + 9]),
           h1H2CorrectedDb: numOrNull(flat[last + 10]),
           h1A3Db: numOrNull(flat[last + 11]),
+          rms: flat[last + 12],
         },
       });
     }

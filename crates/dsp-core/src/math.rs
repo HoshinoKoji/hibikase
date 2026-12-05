@@ -216,3 +216,76 @@ pub fn percentile(values: &[f64], p: f64) -> Option<f64> {
 pub fn median(values: &[f64]) -> Option<f64> {
     percentile(values, 50.0)
 }
+
+/// Weighted quantile (`q` in `0.0..=1.0`) over `(value, weight)` pairs.
+pub fn weighted_quantile(pairs: &[(f64, f64)], q: f64) -> Option<f64> {
+    let mut clean: Vec<(f64, f64)> = pairs
+        .iter()
+        .copied()
+        .filter(|&(v, w)| v.is_finite() && w.is_finite() && w > 0.0)
+        .collect();
+    if clean.is_empty() {
+        return None;
+    }
+    clean.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total_w: f64 = clean.iter().map(|&(_, w)| w).sum();
+    if total_w <= 0.0 {
+        return None;
+    }
+    if clean.len() == 1 {
+        return Some(clean[0].0);
+    }
+
+    let target = q.clamp(0.0, 1.0) * total_w;
+    let mut cum = 0.0;
+    let mut prev_val = clean[0].0;
+    let mut prev_mid = 0.0;
+
+    for (idx, &(v, w)) in clean.iter().enumerate() {
+        let mid = cum + 0.5 * w;
+        if idx == 0 {
+            if target <= mid {
+                return Some(v);
+            }
+        } else if target <= mid {
+            let span = (mid - prev_mid).max(1e-12);
+            let frac = ((target - prev_mid) / span).clamp(0.0, 1.0);
+            return Some(prev_val + frac * (v - prev_val));
+        }
+        cum += w;
+        prev_val = v;
+        prev_mid = mid;
+    }
+
+    Some(clean[clean.len() - 1].0)
+}
+
+/// Weighted arithmetic mean over `(value, weight)` pairs.
+pub fn weighted_mean(pairs: &[(f64, f64)]) -> Option<f64> {
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for &(v, w) in pairs {
+        if v.is_finite() && w.is_finite() && w > 0.0 {
+            num += v * w;
+            den += w;
+        }
+    }
+    if den > 0.0 { Some(num / den) } else { None }
+}
+
+/// Weighted geometric mean (log-space / semitone mean) for strictly positive values like `f0`.
+pub fn weighted_geo_mean(pairs: &[(f64, f64)]) -> Option<f64> {
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for &(v, w) in pairs {
+        if v.is_finite() && v > 0.0 && w.is_finite() && w > 0.0 {
+            num += v.ln() * w;
+            den += w;
+        }
+    }
+    if den > 0.0 {
+        Some((num / den).exp())
+    } else {
+        None
+    }
+}

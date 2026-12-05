@@ -107,6 +107,24 @@ describe("anchor cloud & directional feedback", () => {
     expect(breathyFb.guardrailLevel).toBe("warn");
     expect(breathyFb.guardrailText).toContain("HNR");
 
+    // Verify pitch-resonance coupling feedback when high tone 5 is much brighter than low tone 1
+    const couplingFb = buildPhraseFeedback(
+      {
+        guardrail: "healthy",
+        f0CenterHz: 178,
+        f0LowHz: 145,
+        f0HighHz: 218,
+        deltaFCenterHz: 1150,
+        deltaFLowHz: 1050,
+        deltaFHighHz: 1245,
+        weightCenterDb: 7.5,
+        hnrMedianDb: 16.0,
+      },
+      anchor
+    );
+    expect(couplingFb.hints.some((h) => h.includes("落到低音 1"))).toBe(true);
+    expect(couplingFb.hints.some((h) => h.includes("五度 1→5"))).toBe(true);
+
     // Verify vocal weight visual encoding monotonicity
     const heavyEnc = encodeVocalWeight(-3.0);
     const lightEnc = encodeVocalWeight(10.0);

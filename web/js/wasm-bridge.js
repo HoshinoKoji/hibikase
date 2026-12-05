@@ -5,8 +5,8 @@
  * Never retains audio buffers beyond the synchronous WASM analysis call.
  */
 
-export const FRAME_STRIDE = 12;
-export const SUMMARY_LEN = 19;
+export const FRAME_STRIDE = 13;
+export const SUMMARY_LEN = 26;
 
 export const DEFAULT_ANALYSIS_CONFIG = Object.freeze({
   timeStepS: 0.01,
@@ -40,6 +40,7 @@ export function unpackFrame(view, offset) {
     h1H2Db: numOrNull(view[offset + 9]),
     h1H2CorrectedDb: numOrNull(view[offset + 10]),
     h1A3Db: numOrNull(view[offset + 11]),
+    rms: view[offset + 12],
   };
 }
 
@@ -65,6 +66,13 @@ export function unpackSummary(view) {
     h1A3MedianDb: numOrNull(view[16]),
     h1A3CorrectedMedianDb: numOrNull(view[17]),
     guardrail: GUARDRAIL_CODES[code] || "insufficient_voicing",
+    f0CenterHz: numOrNull(view[19]),
+    f0LowHz: numOrNull(view[20]),
+    f0HighHz: numOrNull(view[21]),
+    deltaFCenterHz: numOrNull(view[22]),
+    deltaFLowHz: numOrNull(view[23]),
+    deltaFHighHz: numOrNull(view[24]),
+    weightCenterDb: numOrNull(view[25]),
   };
 }
 
@@ -114,6 +122,13 @@ export async function createDspEngine(wasmBytes) {
           h1A3MedianDb: null,
           h1A3CorrectedMedianDb: null,
           guardrail: "insufficient_voicing",
+          f0CenterHz: null,
+          f0LowHz: null,
+          f0HighHz: null,
+          deltaFCenterHz: null,
+          deltaFLowHz: null,
+          deltaFHighHz: null,
+          weightCenterDb: null,
         },
         voicedFrames: [],
       };
