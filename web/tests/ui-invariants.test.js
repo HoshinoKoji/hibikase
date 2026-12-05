@@ -1,0 +1,163 @@
+import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { buildAnchorCloud, buildPhraseFeedback, encodeVocalWeight } from "../js/feedback.js";
+import { createDspEngine } from "../js/wasm-bridge.js";
+
+const REPO_ROOT = join(import.meta.dir, "..", "..");
+const WEB_DIR = join(REPO_ROOT, "web");
+const WASM_PATH = join(WEB_DIR, "wasm", "hibikase_dsp.wasm");
+
+function walkFiles(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    if (name === "tests" || name === "wasm") continue;
+    const full = join(dir, name);
+    const st = statSync(full);
+    if (st.isDirectory()) walkFiles(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
+function readWavPcm16AsF32(wavPath) {
+  const buf = readFileSync(wavPath);
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let pos = 12;
+  let sampleRate = 0;
+  let dataStart = 0;
+  let dataSize = 0;
+  while (pos + 8 <= buf.byteLength) {
+    const id = String.fromCharCode(buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]);
+    const size = view.getUint32(pos + 4, true);
+    if (id === "fmt ") {
+      sampleRate = view.getUint32(pos + 12, true);
+    } else if (id === "data") {
+      dataStart = pos + 8;
+      dataSize = size;
+      break;
+    }
+    pos += 8 + size + (size % 2);
+  }
+  const n = dataSize / 2;
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = view.getInt16(dataStart + i * 2, true) / 32768.0;
+  }
+  return { samples: out, sampleRate };
+}
+
+describe("physical zero-playback static audit", () => {
+  test("web assets contain zero audio playback elements or Web Audio playback nodes", () => {
+    const forbidden = [
+      /<audio\b/i,
+      /\bHTMLAudioElement\b/,
+      /\bnew\s+Audio\s*\(/,
+      /\bcreateBufferSource\b/,
+      /\bcreateMediaElementSource\b/,
+      /\bAudioBufferSourceNode\b/,
+      /\.play\s*\(/,
+    ];
+
+    const files = walkFiles(WEB_DIR);
+    expect(files.length).toBeGreaterThanOrEqual(8);
+
+    for (const file of files) {
+      const content = readFileSync(file, "utf8");
+      for (const re of forbidden) {
+        expect(re.test(content)).toBe(false);
+      }
+    }
+  });
+});
+
+describe("anchor cloud & directional feedback", () => {
+  test("extracts compact numeric anchor cloud and produces clear directional guidance", async () => {
+    const engine = await createDspEngine(readFileSync(WASM_PATH));
+
+    const femWav = readWavPcm16AsF32(join(REPO_ROOT, "fixtures", "audio", "fem_vowel_a_195hz.wav"));
+    const femAnalysis = engine.analyzeUtterance(femWav.samples, femWav.sampleRate);
+    const anchor = buildAnchorCloud({
+      id: "a_ref",
+      name: "温柔参考",
+      color: "#a78bfa",
+      analysis: femAnalysis,
+    });
+
+    expect(anchor.pointCount).toBeGreaterThan(40);
+    expect(anchor.points.length).toBeLessThanOrEqual(220);
+    expect(anchor.ellipse.dfMean).toBeGreaterThan(1000);
+    expect(anchor.ellipse.f0Mean).toBeGreaterThan(185);
+
+    // Compare male heavy /a/ against female light reference anchor
+    const mascWav = readWavPcm16AsF32(
+      join(REPO_ROOT, "fixtures", "audio", "masc_vowel_a_115hz.wav")
+    );
+    const mascAnalysis = engine.analyzeUtterance(mascWav.samples, mascWav.sampleRate);
+    const mascFb = buildPhraseFeedback(mascAnalysis.summary, anchor);
+    expect(mascFb.guardrailLevel).toBe("healthy");
+    expect(mascFb.hints.some((h) => h.includes("共鸣腔略偏大"))).toBe(true);
+    expect(mascFb.hints.some((h) => h.includes("声重略偏厚"))).toBe(true);
+
+    // Verify breathy guardrail warning
+    const breathyWav = readWavPcm16AsF32(
+      join(REPO_ROOT, "fixtures", "audio", "breathy_low_hnr_guardrail.wav")
+    );
+    const breathyAnalysis = engine.analyzeUtterance(breathyWav.samples, breathyWav.sampleRate);
+    const breathyFb = buildPhraseFeedback(breathyAnalysis.summary, anchor);
+    expect(breathyFb.guardrailLevel).toBe("warn");
+    expect(breathyFb.guardrailText).toContain("HNR");
+
+    // Verify vocal weight visual encoding monotonicity
+    const heavyEnc = encodeVocalWeight(-3.0);
+    const lightEnc = encodeVocalWeight(10.0);
+    expect(lightEnc.radius).toBeLessThan(heavyEnc.radius);
+    expect(lightEnc.norm).toBeGreaterThan(heavyEnc.norm);
+  });
+});
+
+describe("static web server smoke check", () => {
+  test("serves index, worklet, and wasm with correct MIME types", async () => {
+    const port = 14873;
+    const proc = Bun.spawn(["bash", join(REPO_ROOT, "serve.sh"), String(port), "127.0.0.1"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    try {
+      // Wait briefly for Bun.serve to bind
+      let ready = false;
+      for (let i = 0; i < 30; i++) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${port}/`);
+          if (r.ok) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // retry
+        }
+        await Bun.sleep(50);
+      }
+      expect(ready).toBe(true);
+
+      const checks = [
+        ["/", "text/html"],
+        ["/styles.css", "text/css"],
+        ["/js/app.js", "application/javascript"],
+        ["/js/worklet-processor.js", "application/javascript"],
+        ["/wasm/hibikase_dsp.wasm", "application/wasm"],
+        ["/manifest.webmanifest", "application/manifest+json"],
+        ["/sw.js", "application/javascript"],
+      ];
+
+      for (const [path, expectedMime] of checks) {
+        const res = await fetch(`http://127.0.0.1:${port}${path}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toContain(expectedMime);
+      }
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  });
+});

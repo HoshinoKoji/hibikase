@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0d16" />
+    <title>hibikase · 零回放声学棱镜</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <h1>hibikase</h1>
+          <span class="brand-sub">響かせ · 频域共鸣可视化</span>
+        </div>
+        <div class="badges">
+          <span class="pill privacy">物理级零回放 · 纯本地计算</span>
+          <span class="pill" id="wasm-badge">正在载入 Rust WASM…</span>
+        </div>
+      </header>
+
+      <main class="main-grid">
+        <!-- Left: 2D Acoustic Target Board -->
+        <section class="card canvas-card">
+          <div class="toolbar">
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+              <button type="button" id="mic-btn" class="primary-btn">开启麦克风</button>
+              <div class="seg-group" role="group" aria-label="练习模式">
+                <button type="button" id="mode-live-btn" class="seg-btn active">实时流</button>
+                <button type="button" id="mode-phrase-btn" class="seg-btn">单句自由说</button>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+              <div class="seg-group" role="group" aria-label="靶盘视图">
+                <button type="button" id="view-df-btn" class="seg-btn active">ΔF × f0</button>
+                <button type="button" id="view-formants-btn" class="seg-btn">F1 × F2</button>
+              </div>
+              <div class="seg-group" role="group" aria-label="共振峰上限">
+                <button type="button" id="ceil-5500-btn" class="seg-btn active" title="Praat 女声/明亮声道常用上限">5500 Hz</button>
+                <button type="button" id="ceil-5000-btn" class="seg-btn" title="Praat 标准/偏长声道常用上限">5000 Hz</button>
+              </div>
+              <label class="guide-check">
+                <input type="checkbox" id="guide-toggle" checked />
+                <span>参考区</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="target-canvas"></canvas>
+          </div>
+
+          <div class="canvas-footer">
+            <div class="weight-legend">
+              <span>声重：偏厚</span>
+              <span class="weight-bar" aria-hidden="true"></span>
+              <span>轻薄柔和（H1*−H2*）</span>
+            </div>
+            <span id="mic-status">点击“开启麦克风”或直接按住下方按钮说话</span>
+          </div>
+
+          <div class="noise-gate-row">
+            <span class="noise-gate-label">底噪门限</span>
+            <div class="level-meter" aria-label="实时麦克风音量">
+              <div class="level-fill" id="level-fill"></div>
+              <div class="level-gate-marker" id="level-gate-marker"></div>
+            </div>
+            <input
+              type="range"
+              id="noise-gate-slider"
+              class="noise-gate-slider"
+              min="-58"
+              max="-20"
+              step="1"
+              value="-40"
+              aria-label="环境底噪门限 (dBFS)"
+            />
+            <span class="noise-gate-val" id="noise-gate-val">-40 dB</span>
+            <button type="button" id="calibrate-noise-btn" class="chip-btn">测底噪 (1s)</button>
+          </div>
+
+          <button type="button" id="hold-phrase-btn" class="hold-btn">
+            按住空格 / 长按说一句（松手静默分析）
+          </button>
+        </section>
+
+        <!-- Right: Telemetry, Reference Anchor Clouds, Trend -->
+        <aside class="sidebar">
+          <section class="card">
+            <div class="card-title-row">
+              <h2>声学读数与护栏</h2>
+              <span class="subtle-meta">Source-Filter 三维</span>
+            </div>
+
+            <div class="metrics-grid">
+              <div class="metric-tile">
+                <div class="metric-label">共鸣腔大小 · ΔF</div>
+                <div class="metric-val" id="m-df">—</div>
+              </div>
+              <div class="metric-tile">
+                <div class="metric-label">基频与起伏 · f0</div>
+                <div class="metric-val" id="m-f0">—</div>
+              </div>
+              <div class="metric-tile">
+                <div class="metric-label">声重 · H1*−H2*</div>
+                <div class="metric-val" id="m-weight">—</div>
+                <div class="metric-sub" id="m-weight-sub">等待发声</div>
+              </div>
+              <div class="metric-tile">
+                <div class="metric-label">清晰度护栏 · HNR</div>
+                <div class="metric-val" id="m-hnr">—</div>
+              </div>
+            </div>
+
+            <div class="formants-strip" id="m-formants">F1 — · F2 — · F3 — · F4 — Hz</div>
+
+            <div class="guardrail-box" id="guardrail-box" data-level="muted">
+              保持颈部与喉咙放松，不挤喉代偿；全程静音零回放。
+            </div>
+
+            <div class="feedback-headline" id="feedback-headline">自由发声即可查看落点</div>
+            <ul class="feedback-hints" id="feedback-hints">
+              <li>实时流模式适合拉长元音寻找口腔共鸣位置。</li>
+              <li>单句模式按住空格自由说话，松手后直接看整句中位数与微调方向。</li>
+            </ul>
+          </section>
+
+          <section class="card">
+            <div class="card-title-row">
+              <h2>自定义参考锚点云团</h2>
+              <span class="subtle-meta">本地解码即焚</span>
+            </div>
+
+            <div id="anchor-drop-zone" class="drop-zone">
+              <div class="drop-zone-title">拖入或选择本地参考音频</div>
+              <div class="drop-zone-sub">支持 wav / mp3 / m4a / flac · 仅提取频域点云，绝不播放或上传</div>
+              <input
+                type="file"
+                id="anchor-file-input"
+                accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac"
+                hidden
+              />
+            </div>
+
+            <div class="anchor-status" id="anchor-status"></div>
+            <div class="anchor-list" id="anchor-list"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-title-row">
+              <h2>历史趋势</h2>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span class="subtle-meta" id="history-count">0 句</span>
+                <button type="button" id="clear-history-btn" class="chip-btn danger">清空</button>
+              </div>
+            </div>
+
+            <div class="trend-tabs">
+              <button type="button" class="chip-btn active" data-trend-metric="deltaF">ΔF</button>
+              <button type="button" class="chip-btn" data-trend-metric="f0">f0</button>
+              <button type="button" class="chip-btn" data-trend-metric="weight">H1*−H2*</button>
+              <button type="button" class="chip-btn" data-trend-metric="hnr">HNR</button>
+            </div>
+
+            <div class="trend-wrap">
+              <canvas id="trend-canvas"></canvas>
+            </div>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

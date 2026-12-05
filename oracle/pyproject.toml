@@ -1,0 +1,10 @@
+[project]
+name = "hibikase-oracle"
+version = "0.1.0"
+description = "Development-only Praat (parselmouth) golden fixture generator for hibikase dsp-core"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "praat-parselmouth>=0.4.5",
+    "scipy>=1.13",
+]

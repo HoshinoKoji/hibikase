@@ -1,0 +1,12 @@
+[package]
+name = "hibikase-dsp-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency bare-metal WASM ABI wrapper for hibikase-dsp-core"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hibikase-dsp-core = { path = "../dsp-core" }

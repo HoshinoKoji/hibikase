@@ -1,0 +1,28 @@
+# Rust / WASM
+target/
+pkg/
+*.wasm
+
+# Python / uv (Oracle fixture scripts)
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Frontend / Bun
+node_modules/
+dist/
+
+# Local private audio samples (never commit personal recordings)
+samples/local/
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+!fixtures/audio/*.wav
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
