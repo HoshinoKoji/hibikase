@@ -19,7 +19,7 @@ export const DEFAULT_MEZZO_GUIDE = Object.freeze({
   deltaFMin: 1080,
   deltaFMax: 1260,
   weightMin: 2.5,
-  hnrMin: 12.0,
+  hnrMin: 5.5,
 });
 
 function meanAndStd(values) {
@@ -29,6 +29,24 @@ function meanAndStd(values) {
     values.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) /
     Math.max(1, values.length - 1);
   return { mean, std: Math.sqrt(variance) };
+}
+
+export function quantile(values, q) {
+  const clean = values.filter((v) => v !== null && Number.isFinite(v)).sort((a, b) => a - b);
+  if (!clean.length) return null;
+  if (clean.length === 1) return clean[0];
+  const pos = Math.max(0, Math.min(1, q)) * (clean.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return clean[lo] + (pos - lo) * (clean[hi] - clean[lo]);
+}
+
+function robustBand(values) {
+  return {
+    p25: quantile(values, 0.25),
+    p50: quantile(values, 0.5),
+    p75: quantile(values, 0.75),
+  };
 }
 
 /**
@@ -49,35 +67,52 @@ export function subsample(items, maxCount = 220) {
  */
 export function buildAnchorCloud({ id, name, color, analysis }) {
   const { summary, voicedFrames } = analysis;
-  const valid = voicedFrames
-    .filter(
-      (fr) =>
-        fr.f0Hz !== null &&
-        fr.deltaFHz !== null &&
-        fr.f0Hz >= 75 &&
-        fr.f0Hz <= 550 &&
-        fr.deltaFHz >= 700 &&
-        fr.deltaFHz <= 1700
-    )
-    .map((fr) => ({
-      df: Math.round(fr.deltaFHz * 10) / 10,
-      f0: Math.round(fr.f0Hz * 10) / 10,
-      f1: fr.f1Hz !== null ? Math.round(fr.f1Hz) : null,
-      f2: fr.f2Hz !== null ? Math.round(fr.f2Hz) : null,
-      w:
-        fr.h1H2CorrectedDb !== null
-          ? Math.round(fr.h1H2CorrectedDb * 10) / 10
-          : fr.h1H2Db !== null
-            ? Math.round(fr.h1H2Db * 10) / 10
-            : null,
-      hnr: fr.hnrDb !== null ? Math.round(fr.hnrDb * 10) / 10 : null,
-    }));
+  const baseValid = voicedFrames.filter(
+    (fr) =>
+      fr.f0Hz !== null &&
+      fr.deltaFHz !== null &&
+      fr.f0Hz >= 75 &&
+      fr.f0Hz <= 385 &&
+      fr.deltaFHz >= 700 &&
+      fr.deltaFHz <= 1700
+  );
+  // Prefer clean vowel nuclei (HNR >= 5 dB & strong periodicity) to exclude breathy /h/ F1 lock-ons
+  const cleanNuclei = baseValid.filter(
+    (fr) =>
+      (fr.hnrDb === null || fr.hnrDb >= 5.0) &&
+      (fr.voicingStrength === undefined || fr.voicingStrength >= 0.62)
+  );
+  const chosen = cleanNuclei.length >= 12 ? cleanNuclei : baseValid;
+
+  const valid = chosen.map((fr) => ({
+    df: Math.round(fr.deltaFHz * 10) / 10,
+    f0: Math.round(fr.f0Hz * 10) / 10,
+    f1: fr.f1Hz !== null ? Math.round(fr.f1Hz) : null,
+    f2: fr.f2Hz !== null ? Math.round(fr.f2Hz) : null,
+    w:
+      fr.h1H2CorrectedDb !== null
+        ? Math.round(fr.h1H2CorrectedDb * 10) / 10
+        : fr.h1H2Db !== null
+          ? Math.round(fr.h1H2Db * 10) / 10
+          : null,
+    hnr: fr.hnrDb !== null ? Math.round(fr.hnrDb * 10) / 10 : null,
+  }));
 
   const sampled = subsample(valid, 220);
-  const dfStat = meanAndStd(valid.map((p) => p.df));
-  const f0Stat = meanAndStd(valid.map((p) => p.f0));
-  const f1Stat = meanAndStd(valid.map((p) => p.f1).filter((v) => v !== null));
-  const f2Stat = meanAndStd(valid.map((p) => p.f2).filter((v) => v !== null));
+  const dfs = valid.map((p) => p.df);
+  const f0s = valid.map((p) => p.f0);
+  const f1s = valid.map((p) => p.f1).filter((v) => v !== null);
+  const f2s = valid.map((p) => p.f2).filter((v) => v !== null);
+
+  const dfStat = meanAndStd(dfs);
+  const f0Stat = meanAndStd(f0s);
+  const f1Stat = meanAndStd(f1s);
+  const f2Stat = meanAndStd(f2s);
+
+  const dfQ = robustBand(dfs);
+  const f0Q = robustBand(f0s);
+  const f1Q = robustBand(f1s);
+  const f2Q = robustBand(f2s);
 
   return {
     id,
@@ -97,6 +132,18 @@ export function buildAnchorCloud({ id, name, color, analysis }) {
       f1Std: f1Stat.std,
       f2Mean: f2Stat.mean,
       f2Std: f2Stat.std,
+      dfP25: dfQ.p25,
+      dfP50: dfQ.p50,
+      dfP75: dfQ.p75,
+      f0P25: f0Q.p25,
+      f0P50: f0Q.p50,
+      f0P75: f0Q.p75,
+      f1P25: f1Q.p25,
+      f1P50: f1Q.p50,
+      f1P75: f1Q.p75,
+      f2P25: f2Q.p25,
+      f2P50: f2Q.p50,
+      f2P75: f2Q.p75,
     },
     points: sampled,
   };
@@ -199,6 +246,11 @@ export function buildPhraseFeedback(summary, targetAnchor = null) {
     }
   }
 
+  // 4. HNR Guardrail & throat relaxation reminder (three-tier: clear >= 10, soft airy 5.5..10, whisper-low < 5.5)
+  const hnrVal = summary.hnrMedianDb;
+  const isWhisperLow = hnrVal !== null && Number.isFinite(hnrVal) && hnrVal < 5.5;
+  const isSoftAiry = hnrVal !== null && Number.isFinite(hnrVal) && hnrVal >= 5.5 && hnrVal < 10.0;
+
   // 2. Vocal Weight (H1* - H2*)
   if (curW !== null) {
     const diffW = curW - refWeight;
@@ -206,7 +258,7 @@ export function buildPhraseFeedback(summary, targetAnchor = null) {
       hints.push(
         `声重略偏厚（H1*-H2* ${curW.toFixed(1)} dB），可放轻音量、让声带边缘更轻薄地振动。`
       );
-    } else if (diffW > 4.5 && summary.guardrail === "breathy_low_hnr") {
+    } else if (diffW > 4.5 && isWhisperLow) {
       hints.push("声重很轻，同时配合清晰声带轻闭合把气流稳住。");
     } else {
       hints.push(`声重轻盈自然（H1*-H2* ${curW.toFixed(1)} dB），听感柔和顺滑。`);
@@ -221,9 +273,9 @@ export function buildPhraseFeedback(summary, targetAnchor = null) {
     const span =
       f0Low && f0High && f0Low > 0 ? 12 * Math.log2(f0High / f0Low) : summary.intonationSpanSt;
     const rangeText =
-      f0Low && f0High && span !== null && span >= 1.8
+      f0Low && f0High && Number.isFinite(span) && span >= 1.8
         ? `五度 1→5 约 ${Math.round(f0Low)}–${Math.round(f0High)} Hz（${span.toFixed(1)} 半音）`
-        : span !== null
+        : Number.isFinite(span)
           ? `起伏约 ${span.toFixed(1)} 半音`
           : "";
     if (Math.abs(diffF0) <= 18) {
@@ -241,17 +293,18 @@ export function buildPhraseFeedback(summary, targetAnchor = null) {
     }
   }
 
-  // 4. HNR Guardrail & throat relaxation reminder
   let guardrailLevel = "healthy";
-  let guardrailText = `HNR ${summary.hnrMedianDb?.toFixed(1) ?? "—"} dB · 声带闭合清晰，保持颈部与喉咙放松。`;
-  if (summary.guardrail === "breathy_low_hnr") {
+  let guardrailText = `HNR ${hnrVal?.toFixed(1) ?? "—"} dB · 声带闭合清晰，保持颈部与喉咙放松。`;
+  if (isWhisperLow) {
     guardrailLevel = "warn";
-    guardrailText = `HNR 偏低（${summary.hnrMedianDb?.toFixed(1) ?? "—"} dB）：气声略多，收一点漏气感、轻柔闭合声带，同时保持喉咙不挤压。`;
+    guardrailText = `HNR 偏低（${hnrVal.toFixed(1)} dB）：接近纯气声/耳语，可轻柔收一点声带闭合，同时保持喉咙放松。`;
+  } else if (isSoftAiry) {
+    guardrailText = `HNR ${hnrVal.toFixed(1)} dB · 柔和微气声质感，只要喉咙轻松不累就很自然。`;
   }
 
   const headline =
     guardrailLevel === "warn"
-      ? "声线偏轻但气声略多，收一点闭合更稳"
+      ? "气声偏重接近耳语，轻柔收一点闭合更稳"
       : curDf !== null && Math.abs(curDf - refDf) <= 65
         ? "语流中心很贴近目标，继续保持松弛感"
         : "已记录本句语流轴线，可按方向微调";

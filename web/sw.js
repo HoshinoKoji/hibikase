@@ -1,4 +1,4 @@
-const CACHE_NAME = "hibikase-static-v4";
+const CACHE_NAME = "hibikase-static-v7";
 const ASSETS = [
   "./",
   "./index.html",

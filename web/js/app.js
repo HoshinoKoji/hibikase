@@ -29,6 +29,8 @@ import { TrendChartRenderer } from "./trend-chart.js";
 import { createDspEngine } from "./wasm-bridge.js";
 
 const MAX_PHRASE_SECONDS = 20;
+const SPEECH_PITCH_FLOOR_HZ = 75;
+const SPEECH_PITCH_CEILING_HZ = 380;
 
 const state = {
   wasmBytes: null,
@@ -195,11 +197,13 @@ function updateTelemetryFromFrame(fr) {
   );
   els.metricFormants.textContent = `F1 ${fList[0]} · F2 ${fList[1]} · F3 ${fList[2]} · F4 ${fList[3]} Hz`;
 
-  if (fr.hnrDb !== null && fr.hnrDb < 12.0) {
+  if (fr.hnrDb !== null && fr.hnrDb < 5.5) {
     setGuardrail(
       "warn",
-      `实时 HNR ${fr.hnrDb.toFixed(1)} dB：气声略多，轻柔收一点声带闭合，保持喉咙放松。`
+      `实时 HNR ${fr.hnrDb.toFixed(1)} dB：接近纯气声/耳语，轻柔收一点声带闭合，保持喉咙放松。`
     );
+  } else if (fr.hnrDb !== null && fr.hnrDb < 10.0) {
+    setGuardrail("healthy", `实时 HNR ${fr.hnrDb.toFixed(1)} dB · 柔和微气声质感，保持喉咙放松。`);
   } else if (fr.hnrDb !== null) {
     setGuardrail("healthy", `实时 HNR ${fr.hnrDb.toFixed(1)} dB · 闭合清晰，保持颈部与喉咙放松。`);
   }
@@ -443,8 +447,8 @@ async function startMic() {
       config: {
         timeStepS: 0.02,
         maxFormantHz: state.prefs.maxFormantHz,
-        pitchFloorHz: 75,
-        pitchCeilingHz: 600,
+        pitchFloorHz: SPEECH_PITCH_FLOOR_HZ,
+        pitchCeilingHz: SPEECH_PITCH_CEILING_HZ,
         minRms: dbToRms(state.prefs.noiseGateDb ?? -40),
       },
     });
@@ -502,8 +506,13 @@ function handleWorkletMessage(msg) {
     updateLevelMeter(msg.rms || 0);
   } else if (msg.type === "frame" && state.mode === "live" && !state.capturing) {
     updateLevelMeter(msg.rms || 0);
-    targetRenderer.pushLiveFrame(msg.frame);
-    updateTelemetryFromFrame(msg.frame);
+    const fr = msg.frame;
+    // Ignore low-HNR unvoiced breath / fricative frames that falsely lock onto F1
+    const isLikelyBreathArtifact =
+      fr && fr.f0Hz !== null && fr.hnrDb !== null && fr.hnrDb < 4.5 && fr.f0Hz > 280;
+    const cleanFrame = isLikelyBreathArtifact ? { ...fr, f0Hz: null } : fr;
+    targetRenderer.pushLiveFrame(cleanFrame);
+    updateTelemetryFromFrame(cleanFrame);
   } else if (msg.type === "capture-chunk" && state.capturing) {
     updateLevelMeter(msg.rms || 0);
     const maxSamples = Math.round(state.captureSampleRate * MAX_PHRASE_SECONDS);
@@ -582,6 +591,8 @@ function finishPhraseCapture(cancelled = false) {
   const analysis = state.dspEngine.analyzeUtterance(merged, state.captureSampleRate, {
     timeStepS: 0.01,
     maxFormantHz: state.prefs.maxFormantHz,
+    pitchFloorHz: SPEECH_PITCH_FLOOR_HZ,
+    pitchCeilingHz: SPEECH_PITCH_CEILING_HZ,
     minRms: dbToRms(state.prefs.noiseGateDb ?? -40),
   });
   merged.fill(0); // Immediately wipe ephemeral PCM from JS heap
@@ -651,6 +662,8 @@ async function importReferenceFile(file) {
     const analysis = state.dspEngine.analyzeUtterance(mono, audioBuffer.sampleRate, {
       timeStepS: 0.015,
       maxFormantHz: state.prefs.maxFormantHz,
+      pitchFloorHz: SPEECH_PITCH_FLOOR_HZ,
+      pitchCeilingHz: SPEECH_PITCH_CEILING_HZ,
     });
     mono.fill(0); // Discard raw PCM immediately
 
@@ -729,8 +742,8 @@ function applyMaxFormantHz(hz) {
     config: {
       timeStepS: 0.02,
       maxFormantHz: hz,
-      pitchFloorHz: 75,
-      pitchCeilingHz: 600,
+      pitchFloorHz: SPEECH_PITCH_FLOOR_HZ,
+      pitchCeilingHz: SPEECH_PITCH_CEILING_HZ,
       minRms: dbToRms(state.prefs.noiseGateDb ?? -40),
     },
   });

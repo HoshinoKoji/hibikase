@@ -200,7 +200,7 @@ pub fn summarize_frames(frames: &[FrameFeatures], cfg: &AnalysisConfig) -> Utter
     let f0_p10 = percentile(&f0s, 10.0);
     let f0_p90 = percentile(&f0s, 90.0);
 
-    // Vowel-nucleus weights: emphasize clear, energetic vowel cores over quiet trailing tails
+    // Vowel-nucleus weights: emphasize clear, energetic vowel cores over quiet tails & low-HNR breath/fricatives
     let rms_vals: Vec<f64> = voiced.iter().map(|f| f.rms).filter(|&r| r > 0.0).collect();
     let rms_ref = percentile(&rms_vals, 90.0).unwrap_or(1.0).max(1e-6);
 
@@ -209,7 +209,12 @@ pub fn summarize_frames(frames: &[FrameFeatures], cfg: &AnalysisConfig) -> Utter
         .map(|&fr| {
             let e = (fr.rms / rms_ref).clamp(0.05, 1.5);
             let v = fr.voicing_strength.clamp(0.25, 1.0);
-            let w = e.powf(1.5) * v * v;
+            let hnr_factor = match fr.hnr_db {
+                Some(h) if h < 4.5 => 0.05,
+                Some(h) if h < 7.0 => 0.35,
+                _ => 1.0,
+            };
+            let w = e.powf(1.5) * v * v * hnr_factor;
             (fr, w)
         })
         .collect();

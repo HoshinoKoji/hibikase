@@ -87,6 +87,9 @@ describe("anchor cloud & directional feedback", () => {
     expect(anchor.points.length).toBeLessThanOrEqual(220);
     expect(anchor.ellipse.dfMean).toBeGreaterThan(1000);
     expect(anchor.ellipse.f0Mean).toBeGreaterThan(185);
+    expect(anchor.ellipse.f0P25).toBeLessThanOrEqual(anchor.ellipse.f0P50);
+    expect(anchor.ellipse.f0P50).toBeLessThanOrEqual(anchor.ellipse.f0P75);
+    expect(anchor.ellipse.dfP25).toBeLessThanOrEqual(anchor.ellipse.dfP75);
 
     // Compare male heavy /a/ against female light reference anchor
     const mascWav = readWavPcm16AsF32(
@@ -98,14 +101,32 @@ describe("anchor cloud & directional feedback", () => {
     expect(mascFb.hints.some((h) => h.includes("共鸣腔略偏大"))).toBe(true);
     expect(mascFb.hints.some((h) => h.includes("声重略偏厚"))).toBe(true);
 
-    // Verify breathy guardrail warning
-    const breathyWav = readWavPcm16AsF32(
-      join(REPO_ROOT, "fixtures", "audio", "breathy_low_hnr_guardrail.wav")
+    // Verify soft airy speech (5.5-10 dB) stays healthy while whisper-low (< 5.5 dB) warns
+    const softAiryFb = buildPhraseFeedback(
+      {
+        guardrail: "breathy_low_hnr",
+        f0CenterHz: 186,
+        deltaFCenterHz: 1148,
+        weightCenterDb: 12.0,
+        hnrMedianDb: 7.8,
+      },
+      anchor
     );
-    const breathyAnalysis = engine.analyzeUtterance(breathyWav.samples, breathyWav.sampleRate);
-    const breathyFb = buildPhraseFeedback(breathyAnalysis.summary, anchor);
-    expect(breathyFb.guardrailLevel).toBe("warn");
-    expect(breathyFb.guardrailText).toContain("HNR");
+    expect(softAiryFb.guardrailLevel).toBe("healthy");
+    expect(softAiryFb.guardrailText).toContain("柔和微气声");
+
+    const whisperFb = buildPhraseFeedback(
+      {
+        guardrail: "breathy_low_hnr",
+        f0CenterHz: 190,
+        deltaFCenterHz: 1120,
+        weightCenterDb: 14.0,
+        hnrMedianDb: 4.2,
+      },
+      anchor
+    );
+    expect(whisperFb.guardrailLevel).toBe("warn");
+    expect(whisperFb.guardrailText).toContain("HNR");
 
     // Verify pitch-resonance coupling feedback when high tone 5 is much brighter than low tone 1
     const couplingFb = buildPhraseFeedback(

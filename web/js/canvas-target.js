@@ -8,7 +8,7 @@
  * Dot color & halo radius encode Vocal Weight (H1* - H2*).
  */
 
-import { DEFAULT_MEZZO_GUIDE, encodeVocalWeight } from "./feedback.js";
+import { DEFAULT_MEZZO_GUIDE, encodeVocalWeight, quantile } from "./feedback.js";
 
 const DF_RANGE = { min: 820, max: 1460 };
 const F0_RANGE = { min: 85, max: 360 };
@@ -405,73 +405,90 @@ export class TargetCanvasRenderer {
         ctx.fill();
       }
 
-      // 1.3σ confidence ellipse + median star
-      const ell = anchor.ellipse;
-      if (ell) {
-        let cx, cy, rx, ry;
-        if (this.viewMode === "deltaf" && ell.dfMean && ell.f0Mean) {
-          cx = this._mapDeltaF(ell.dfMean, b);
-          cy = this._mapF0(ell.f0Mean, b);
-          rx = Math.max(
-            12,
-            Math.abs(this._mapDeltaF(ell.dfMean + (ell.dfStd || 35) * 1.3, b) - cx)
-          );
-          ry = Math.max(
-            10,
-            Math.abs(this._mapF0(ell.f0Mean + (ell.f0Std || 10) * 1.3, b) - cy)
-          );
-        } else if (this.viewMode === "formants" && ell.f1Mean && ell.f2Mean) {
-          cx = this._mapF2(ell.f2Mean, b);
-          cy = this._mapF1(ell.f1Mean, b);
-          rx = Math.max(
-            14,
-            Math.abs(this._mapF2(ell.f2Mean + (ell.f2Std || 120) * 1.3, b) - cx)
-          );
-          ry = Math.max(
-            12,
-            Math.abs(this._mapF1(ell.f1Mean + (ell.f1Std || 60) * 1.3, b) - cy)
-          );
+      // Robust quantile core ellipse (P25-P75 in log-f0 / ΔF or F1 / F2 space, immune to outliers)
+      const pts = anchor.points || [];
+      const ell = anchor.ellipse || {};
+      const bandOf = (lowKey, hiKey, field) => {
+        if (Number.isFinite(ell[lowKey]) && Number.isFinite(ell[hiKey])) {
+          return [ell[lowKey], ell[hiKey]];
         }
+        const vals = pts.map((p) => p[field]).filter((v) => v !== null && Number.isFinite(v));
+        if (vals.length >= 4) {
+          return [quantile(vals, 0.25), quantile(vals, 0.75)];
+        }
+        return [null, null];
+      };
 
-        if (cx !== undefined) {
-          ctx.globalAlpha = isTarget ? 0.14 : 0.08;
-          ctx.fillStyle = anchor.color;
-          ctx.beginPath();
-          ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-          ctx.fill();
+      let cx, cy, rx, ry;
+      if (this.viewMode === "deltaf") {
+        const [df25, df75] = bandOf("dfP25", "dfP75", "df");
+        const [f025, f075] = bandOf("f0P25", "f0P75", "f0");
+        if (df25 !== null && df75 !== null && f025 !== null && f075 !== null) {
+          const xLo = this._mapDeltaF(df25, b);
+          const xHi = this._mapDeltaF(df75, b);
+          // Log-f0 quantile span: monotone-equivariant with log2(f0) IQR
+          const yHi = this._mapF0(f075, b);
+          const yLo = this._mapF0(f025, b);
+          cx = 0.5 * (xLo + xHi);
+          cy = 0.5 * (yLo + yHi);
+          rx = Math.max(12, 0.5 * Math.abs(xHi - xLo) * 1.25);
+          ry = Math.max(10, 0.5 * Math.abs(yLo - yHi) * 1.25);
+        }
+      } else if (this.viewMode === "formants") {
+        const [f125, f175] = bandOf("f1P25", "f1P75", "f1");
+        const [f225, f275] = bandOf("f2P25", "f2P75", "f2");
+        if (f125 !== null && f175 !== null && f225 !== null && f275 !== null) {
+          const x1 = this._mapF2(f275, b);
+          const x2 = this._mapF2(f225, b);
+          const y1 = this._mapF1(f125, b);
+          const y2 = this._mapF1(f175, b);
+          cx = 0.5 * (x1 + x2);
+          cy = 0.5 * (y1 + y2);
+          rx = Math.max(14, 0.5 * Math.abs(x2 - x1) * 1.25);
+          ry = Math.max(12, 0.5 * Math.abs(y2 - y1) * 1.25);
+        }
+      }
 
-          ctx.globalAlpha = isTarget ? 0.8 : 0.45;
+      if (cx !== undefined) {
+        ctx.globalAlpha = isTarget ? 0.14 : 0.08;
+        ctx.fillStyle = anchor.color;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = isTarget ? 0.8 : 0.45;
+        ctx.strokeStyle = anchor.color;
+        ctx.lineWidth = isTarget ? 1.8 : 1.1;
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Median cross + auto-aligned label (never clips off the right border)
+        const medPt = {
+          df: ell.dfP50 ?? anchor.summary?.deltaFCenterHz ?? anchor.summary?.deltaFMedianHz ?? ell.dfMean,
+          f0: ell.f0P50 ?? anchor.summary?.f0CenterHz ?? anchor.summary?.f0MedianHz ?? ell.f0Mean,
+          f1: ell.f1P50 ?? anchor.summary?.f1MedianHz ?? ell.f1Mean,
+          f2: ell.f2P50 ?? anchor.summary?.f2MedianHz ?? ell.f2Mean,
+        };
+        const mxy = this._pointXY(medPt, b);
+        if (mxy) {
+          ctx.globalAlpha = 0.95;
           ctx.strokeStyle = anchor.color;
-          ctx.lineWidth = isTarget ? 1.8 : 1.1;
-          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(mxy.x - 6, mxy.y);
+          ctx.lineTo(mxy.x + 6, mxy.y);
+          ctx.moveTo(mxy.x, mxy.y - 6);
+          ctx.lineTo(mxy.x, mxy.y + 6);
           ctx.stroke();
-          ctx.setLineDash([]);
 
-          // Median cross + label
-          const medPt = {
-            df: anchor.summary?.deltaFMedianHz ?? ell.dfMean,
-            f0: anchor.summary?.f0MedianHz ?? ell.f0Mean,
-            f1: anchor.summary?.f1MedianHz ?? ell.f1Mean,
-            f2: anchor.summary?.f2MedianHz ?? ell.f2Mean,
-          };
-          const mxy = this._pointXY(medPt, b);
-          if (mxy) {
-            ctx.globalAlpha = 0.95;
-            ctx.strokeStyle = anchor.color;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(mxy.x - 6, mxy.y);
-            ctx.lineTo(mxy.x + 6, mxy.y);
-            ctx.moveTo(mxy.x, mxy.y - 6);
-            ctx.lineTo(mxy.x, mxy.y + 6);
-            ctx.stroke();
-
-            ctx.font = "600 11px system-ui, -apple-system, sans-serif";
-            ctx.fillStyle = anchor.color;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "bottom";
-            ctx.fillText(anchor.name, mxy.x + 8, mxy.y - 5);
-          }
+          ctx.font = "600 11px system-ui, -apple-system, sans-serif";
+          ctx.fillStyle = anchor.color;
+          const labelW = ctx.measureText(anchor.name).width;
+          const placeLeft = mxy.x + 10 + labelW > b.right - 4;
+          ctx.textAlign = placeLeft ? "right" : "left";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(anchor.name, placeLeft ? mxy.x - 8 : mxy.x + 8, mxy.y - 5);
         }
       }
       ctx.restore();
