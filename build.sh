@@ -13,7 +13,9 @@ if ! command -v cargo >/dev/null 2>&1; then
     export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
   fi
 fi
-export PATH="$CARGO_HOME/bin:$PATH"
+if [ -n "${CARGO_HOME:-}" ]; then
+  export PATH="$CARGO_HOME/bin:$PATH"
+fi
 
 cd "$ROOT"
 

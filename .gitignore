@@ -9,9 +9,10 @@ __pycache__/
 .pytest_cache/
 *.pyc
 
-# Frontend / Bun
+# Frontend / Bun / Pages staging
 node_modules/
 dist/
+_site/
 
 # Local private audio samples (never commit personal recordings)
 samples/local/

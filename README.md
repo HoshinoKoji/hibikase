@@ -109,3 +109,9 @@ bun test web/tests/
 # 5. （仅开发期）重新生成 Praat (parselmouth) 金标准 fixture
 uv run --project oracle python oracle/generate_fixtures.py
 ```
+
+## 八、GitHub Pages 自动部署
+
+仓库已包含 [.github/workflows/pages.yml](.github/workflows/pages.yml)：每次推送到 `main`（或手动触发 `workflow_dispatch`）时，GitHub Actions 会自动编译 `web/wasm/hibikase_dsp.wasm`、运行 Rust 与 Bun 回归测试（含物理零回放静态审计），并将不含测试文件的纯静态站点部署到 GitHub Pages（自带正式 HTTPS 证书，手机与桌面可直接开麦并离线缓存）。
+
+首次启用只需在 GitHub 仓库的 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。

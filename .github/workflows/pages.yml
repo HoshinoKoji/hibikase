@@ -1,0 +1,77 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain (stable + wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build release WASM
+        run: ./build.sh
+
+      - name: Run Rust DSP core tests
+        run: cargo test -p hibikase-dsp-core --release
+
+      - name: Run Bun WASM & zero-playback tests
+        run: bun test web/tests/
+
+      - name: Assemble clean static Pages artifact
+        run: |
+          rm -rf _site
+          mkdir -p _site/js _site/wasm
+          cp web/index.html web/styles.css web/manifest.webmanifest web/sw.js _site/
+          cp web/js/*.js _site/js/
+          cp web/wasm/hibikase_dsp.wasm _site/wasm/
+          touch _site/.nojekyll
+          ls -la _site _site/js _site/wasm
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

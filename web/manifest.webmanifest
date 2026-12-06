@@ -3,6 +3,7 @@
   "short_name": "hibikase",
   "description": "纯本地、离线可用、物理级零回放的嗓音频域可视化练习工具",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#0a0d16",
   "theme_color": "#0a0d16"
